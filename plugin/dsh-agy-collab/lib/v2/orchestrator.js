@@ -43,6 +43,7 @@ import {
 import {
   buildRolePrompt,
   disposeRole,
+  externalWakePayload,
   makeTaskId,
   spawnInProcessRole,
 } from './roles.js';
@@ -114,6 +115,9 @@ export function createOrchestrator(deps = {}) {
     // 配置可能被设置页改掉（§12.2）。传 getter 时每次都读最新值，
     // 传静态 config 时行为与旧版一致（单测与只读场景用这个）。
     getConfig = null,
+    // 进程外角色的唤醒通道（§7.2 第 3 步）。装配层注入；缺省时绑到进程外的角色会明确失败，
+    // 不会静默回落到进程内 —— 静默回落等于偷偷换掉审核者（§10.3）。
+    relayExternal = null,
   } = deps;
 
   /** 每次起角色前动态取一次全局工具名；没有动态来源时回退静态注入。 */
@@ -150,6 +154,7 @@ export function createOrchestrator(deps = {}) {
   const state = {
     paths: null,
     task: null,
+    sessionId: null,
     actorSessionIds: new Set(),
     plannerInvocationId: null,
     reviewerInvocationId: null,
@@ -278,6 +283,7 @@ export function createOrchestrator(deps = {}) {
     });
 
     state.paths = paths;
+    state.sessionId = String(sessionId ?? '').trim() || null;
     state.task = writeTaskState(paths.taskRoot, task);
     state.lastRequirementIds = [];
     // 记下 Host 自己这份 state.json 的哈希：后面每次快照 diff 都拿它核 state.json 是否被角色动过。
@@ -415,7 +421,6 @@ export function createOrchestrator(deps = {}) {
    * @returns {Promise<{ ok: boolean, sessionId?: string, error?: string, allow?: string[] }>}
    */
   async function runRole({ role, round = state.task?.round ?? 1, message, route = null }) {
-    if (!agents) return { ok: false, error: 'agents 服务不可用，进程内角色无法启动' };
     if (!state.paths) return { ok: false, error: '没有正在进行的任务' };
 
     const cfg = currentConfig();
@@ -428,6 +433,78 @@ export function createOrchestrator(deps = {}) {
       estimateSubagents: cfg.estimate_subagents,
       roleBindingMode: cfg.role_binding_mode,
     });
+
+    // 载体是进程外时，本轮不建进程内实例（§10.1）：提示词与工作台路径交给 broker，
+    // A 侧直接把 02/03/05 或 04/06 写进 Workspace，回执只当「本轮结束」信号（§9.3）。
+    const carrier = cfg?.roles?.[role]?.carrier ?? 'in-process';
+    if (carrier === 'external') {
+      if (typeof relayExternal !== 'function') {
+        return {
+          ok: false,
+          external: true,
+          code: 'no_channel',
+          error: `角色 ${role} 的载体是 external，但装配层没有注入进程外通道（relayExternal）。不会回落到进程内。`,
+        };
+      }
+      // dual 下 Review 必须是冷调用（§7.2）：外部 CLI 的上下文宿主清不掉，
+      // 只能靠 cold: true + 回执自述 handledIn: "subagent" 来约束。
+      const cold = role === 'reviewer' && cfg.role_binding_mode === 'dual';
+      const payload = externalWakePayload({
+        role,
+        taskId: state.task.task_id,
+        workspaceDir: state.paths.taskRoot,
+        round,
+        stage: state.task.state ?? '',
+        cold,
+        roleBinding: cfg.role_binding_mode,
+        estimateSubagents: cfg.estimate_subagents,
+        // 角色契约 + 本轮指令一起给：A 侧只看这一份，不回读宿主上下文。
+        task: [
+          promptText,
+          message ? `---\n\n## 本轮指令\n\n${String(message)}` : '',
+        ].filter(Boolean).join('\n\n'),
+        sessionId: state.sessionId ?? '',
+      });
+      let res;
+      try {
+        res = await relayExternal(payload);
+      } catch (error) {
+        return {
+          ok: false,
+          external: true,
+          code: 'unreachable',
+          error: `进程外角色 ${role} 唤醒失败：${error?.message ?? error}`,
+        };
+      }
+      const marker = res?.ok ? `external:${res.requestId ?? 'unknown'}` : null;
+      if (role === 'planner' && marker) state.plannerInvocationId = marker;
+      if (role === 'reviewer' && marker) state.reviewerInvocationId = marker;
+      if (cold && res?.ok) {
+        log(`[v2] review_cold_restart external planner=${state.plannerInvocationId} reviewer=${state.reviewerInvocationId}`);
+      }
+      if (!res?.ok) {
+        // 冷启违规不重试：重试拿到的还是同一份上下文，只会把违规洗成"通过"。
+        const suffix = res?.code === 'cold_violation'
+          ? ' 冷启违规不会重试（重试拿到的还是同一份上下文）。'
+          : '';
+        return {
+          ok: false,
+          external: true,
+          code: res?.code ?? null,
+          error: `进程外角色 ${role} 没有完成本轮：${res?.error ?? '未知原因'}${suffix}`,
+        };
+      }
+      return {
+        ok: true,
+        external: true,
+        sessionId: null,
+        requestId: res.requestId ?? null,
+        verdict: res.verdict ?? null,
+        handledIn: res.handledIn ?? null,
+      };
+    }
+
+    if (!agents) return { ok: false, error: 'agents 服务不可用，进程内角色无法启动' };
 
     // 角色能用的工具：collab_write（按角色可写 slot 自动收紧）+ collab_abort。
     // defineTool 由调用方注入；没有它时角色拿不到任何写通道，明确降级而不是静默成功。

@@ -115,10 +115,10 @@ dsh-antigravity-bridge/
 │       ├── lib/
 │       │   ├── index.js            # Host 端入口：v2 装配开关、v1 回退工具、Web 路由
 │       │   ├── actor-sessions.js   # 插件自建角色的会话白名单（宿主没有 origin=subagent 标记）
-│       │   └── v2/                 # v2 三角色闭环：config / workspace / artifacts / state-machine / roles / tools / orchestrator / settings / index
+│       │   └── v2/                 # v2 三角色闭环：config / workspace / artifacts / state-machine / roles / tools / orchestrator / settings / external / index
 │       └── client.js               # Client 端：外置控制条 + 右侧看板（任务看板 / 设置与运行台两页）
 ├── test/
-│   ├── v2/                         # v2 单元与端到端测试（14 个文件）
+│   ├── v2/                         # v2 单元与端到端测试（17 个文件）
 │   └── broker/                     # 本地总线：派发、作废、断连回收、端口归属、模板同步、role 协议
 ├── antigravity/
 │   └── rules/
@@ -180,6 +180,14 @@ A（Antigravity）侧的两份角色模板装到 `~/.gemini/config/rules/dsh-col
 3. 向 D 下达任务，D 调 `collab_start` 建工作台、写 `01 原始需求`，随后 Planner 冷启动写方案与清单 → Executor 执行 → Reviewer 只读审核；驳回则回 Planner 出修改方案再执行复审，直到 `done` 或 `escalated`。
 
 v2 默认路径**不需要**在 Antigravity 里挂监听：三个角色都在 D 进程内或当前会话里。
+
+想把某个角色换成外部 agent（Antigravity），在 **设置与运行台 → 角色绑定** 把该角色的载体改成 external。这时：
+
+- 启动任务前总线必须可用（127.0.0.1:18765），否则 collab_start 会**在 drafting 之前拒启**并说明原因；
+- Host 通过 POST /relay 唤醒该角色，A 侧**直接把产物写进 Workspace 的六个目录**（回执只是「本轮结束」信号，不承载结论）；
+- 回执带 verdict，dual 模式下还必须带 handledIn: subagent，否则判冷启违规并失败 —— 刻意不重试，也不假装审过。
+
+进程内三角色完全不经过 broker，所以没有外部角色时总线可以一直关着。
 
 ### 3. 可选：回退到 v1 双智能体模式
 

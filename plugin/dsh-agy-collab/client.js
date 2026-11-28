@@ -2354,6 +2354,9 @@ body[data-ds-dark-theme] .dsh-agy-save-note.err {
               `${BROKER_STATE_TEXT[broker?.state] || broker?.state || '未知'} · 127.0.0.1:${broker?.port ?? cfg.brokerPort}${broker?.pid ? ` · pid ${broker.pid}` : ''}`,
               broker?.message || '',
               '总线只在有外部角色时才需要；进程内三角色不经过它。',
+              Array.isArray(settings?.externalRoles) && settings.externalRoles.length
+                ? `当前绑到进程外：${settings.externalRoles.join(' / ')} —— 启动任务前总线必须可用，否则 drafting 前就会拒启。`
+                : '当前没有角色绑到进程外，总线可以一直关着。',
             ].filter(Boolean),
           }),
           h(

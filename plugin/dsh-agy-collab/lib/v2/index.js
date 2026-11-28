@@ -24,6 +24,7 @@ import {
   resolveBootId,
   resolveBrokerPort,
 } from './config.js';
+import { wakeExternalRole } from './external.js';
 import { createOrchestrator } from './orchestrator.js';
 import { knownGlobalToolNames } from './roles.js';
 import {
@@ -236,6 +237,13 @@ export async function mountV2(ctx, opts = {}) {
         // 动态读取：插件挂载时 dsh-tool-fs / dsh-tool-bash 可能还没注册（A 审核第二轮阻塞 ②）。
         getKnownGlobalTools: () => knownGlobalToolNames(scoped?.tools),
         knownGlobalTools,
+        // 进程外角色的唤醒通道（§7.2）。端口在调用时现算：设置页改了 brokerPort 立刻生效，
+        // 不用重建编排器。通道自身不吞错，失败原因原样回给编排器。
+        relayExternal: (payload) => wakeExternalRole({
+          payload,
+          port: resolveBrokerPort(currentConfigFn(), env),
+          log,
+        }),
         log,
       });
       if (!booted) {

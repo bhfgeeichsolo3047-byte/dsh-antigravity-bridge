@@ -724,8 +724,9 @@ const LEGACY_V1_PATHS = [
 | 6 | broker 端口归属 + 降级 + `/health` 签名 | 进程外角色才需要，可以晚 |
 | 7 | A 侧两份模板 + install manifest（含首次迁移清理，§11.3.1，同一次提交） | 与 6 同批，否则重装会回退 |
 | 8 | 设置页（先配置，后运行台） | 最后，因为它只读前面的状态 |
+| 9 | 进程外角色真正接上 broker（`relayExternal` 通道） | 6–8 之后才有意义：前面只备好了端口、门闸与配置，没有调用点 |
 
-第 1–5 步做完就是一个能跑的最小闭环，6–8 是可用的外围。
+第 1–5 步做完就是一个能跑的最小闭环，6–8 是可用的外围，9 让「绑到进程外」从配置变成行为。
 
 ### 13.1 第 1–5 步的实现状态
 
@@ -907,6 +908,59 @@ manifest 落 `~/.gemini/config/.dsh-collab-manifest.json`，`{ schemaVersion: 1,
 1. **`settings.js` 的 `inspectInstalledTemplates` 没有 `outdated` 态**。`scripts/template-sync.mjs` 里有（它拿得到仓库里的模板源），但插件运行时被单独复制到 `~/.dsh/agy-collab/`，拿不到 `antigravity/rules/dsh-collab/`，只能比对「磁盘 vs manifest 记录」。所以设置页只能区分「一致 / 被人改过」，分不出「是上一版」。真正的版本判定留在 `install.mjs` 的装后自检里。
 2. **D 卡从「角色最近动作四行」缩成「角色实例三行」**。§12.3 原设想按 Workspace mtime 推最近动作，但那要求每个角色都往六目录写东西，而 §6.2 明确 Executor 不写六目录、Reviewer 只写 04/06。硬凑会造出假数据，所以只显示真实存在的三个字段。
 3. **`.dsh-agy-grid6` 在 460px 抽屉里是 3 列 × 2 行，不是 6 列一行**。原型里的 6 列是 760px 宽屏态；抽屉默认宽 460px，6 列会把文件名压到不可读。
+
+### 13.5 第 9 步：进程外角色真正接上总线
+
+第 1–8 步做完时，`carrier: 'external'` 只有三件东西：配置里的枚举、`drafting` 之前的门闸、
+`externalWakePayload` 的请求体构造 —— **`runRole` 里没有任何分支真的走 broker**。
+结果是：把 Planner 配成 `external` 之后，它照样被进程内 `ctx.agents.create()` 起起来。
+配置说一套、行为做一套，属于静默谎言，必须修。
+
+`lib/v2/external.js`（新，不 import 任何宿主包）只做一件事：把请求体打包成
+`POST /relay`，等回执，判冷启契约。
+
+- **强制 `force: true`**：v2 的开关真相在 `state.json`（§4.1）。broker 自己那份 v1 会话开关
+  只是兼容残留，不能让它二次否决一个已经在 v2 里放行的任务。
+- **客户端超时**：`timeoutMs` 夹到 10s–600s，再宽放 5s。broker 自己会先超时，这一层只防
+  「它连超时都没回」。
+- **失败一律带 code**：`unreachable | disabled | timeout | superseded | aborted | bad_response | cold_violation`。
+  编排层把 code 原样带回，**不把「没回执」写成「通过」**。
+- **冷启契约**：`cold: true` 时回执的 `handledIn` 必须是 `subagent`；回 `main` 或干脆不填，
+  都判 `cold_violation`，且**不重试** —— 重试拿到的还是同一份上下文，只会把违规洗成通过。
+
+`orchestrator.js` 的 `runRole` 新增载体分支（在算角色路由之前）：
+
+- `carrier === 'external'` → 不建进程内实例、**不要求 `agents` 服务**，把「角色契约 + 本轮指令」
+  拼成 `task` 交给通道；成功只回 `requestId / verdict / handledIn`，产物由 `runDrafting` /
+  `runReview` 照旧从磁盘校验（§9.3：回执只是「本轮结束」信号）。
+- 通道未注入 → `code: 'no_channel'` 明确失败，**不回落到进程内**（§10.3）。
+- 记 `planner_invocation_id` / `reviewer_invocation_id` 为 `external:<requestId>`；
+  dual 且审核在进程外时打一条 `review_cold_restart external` 日志。
+- 进程内路径的「`agents` 服务不可用」检查**移到分支之后** —— 否则进程外角色会被一个
+  与它无关的服务缺失挡住。
+
+`settings.js` 的 `buildSettingsSnapshot` 多回一个 `externalRoles`，设置页「总线」那一行
+据此直接说清「当前绑到进程外：planner / reviewer —— 启动任务前总线必须可用」。
+
+#### 测试
+
+`test/v2/external.test.mjs`（17 个用例）覆盖：超时夹取、端口回落、字段透传、`force` 注入、
+`disabled / timeout / superseded / aborted` 四个降级、非 JSON 响应、fetch 抛错、AbortError
+判超时、无 fetch、payload 缺失、cold 的三种回执（`subagent` 通过 / `main` 违规 / 未填违规）、
+非 cold 不判违规。
+
+`test/v2/orchestrator-external.test.mjs`（7 个用例）覆盖：进程外 Planner 走通道且**不需要
+agents 服务**、产物由磁盘校验（没写 02 就失败）、通道缺失时 `no_channel`、失败 code 透传、
+dual 下 Reviewer 的 `cold: true`、triple 下不 cold、载体没绑进程外时绝不调通道。
+
+`npm test` 从 237 涨到 **261**，全过。
+
+#### 一处仍未闭合
+
+宿主看不见外部 CLI 的进程，「冷启动」只能靠 A 自述（§7.2 已经承认这是软约束）。
+要让 `handledIn` 成为真约束，A 侧必须用 §11 的两份模板、并用 `reply-request.mjs` 回报；
+旧 A 环境不填 `handledIn` 时，**dual + 进程外会在第一次审核就判 `cold_violation` 失败**——
+这是刻意的：宁可失败，也不假装审过。
 
 ---
 

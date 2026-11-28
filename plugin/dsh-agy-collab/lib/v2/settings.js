@@ -18,6 +18,7 @@ import crypto from 'node:crypto';
 import {
   CARRIERS,
   MAX_REJECTION_LIMIT,
+  externalRoles,
   MIN_REJECTION_LIMIT,
   REVIEWER_MODES,
   ROLE_BINDING_MODES,
@@ -271,6 +272,8 @@ export function buildSettingsSnapshot({ config, sessionId = '', runtime = null, 
         : normalized.enabled,
     ),
     validation,
+    // 哪些角色绑到了进程外（§10.1/§10.3）：设置页要据此提示「启动前必须总线可用」。
+    externalRoles: externalRoles(normalized),
     roles: ROLE_META,
     enums: {
       role_binding_mode: [...ROLE_BINDING_MODES],
