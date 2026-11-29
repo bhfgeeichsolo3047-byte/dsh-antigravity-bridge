@@ -386,6 +386,43 @@ function buildCollabPrompt() {
 }
 
 /**
+ * v2 三角色协作提示词。与 v1 三铁律完全不同：v2 是进程内工作台闭环，
+ * 入口工具是 collab_start 而非 agy_collab_relay。只在会话开关打开时注入。
+ */
+export function buildV2CollabPrompt() {
+  return [
+    '## 【A↔D 三角色协作模式已开启】',
+    '用户已在对话框开启 A↔D 协作开关。你 = Agent D（执行者），可用以下工具做三角色协作：',
+    '',
+    '- 《collab_start》：开一个新协作任务，传用户原始需求（request）与目的（purpose）。Host 会建临时工作台、写 01 原始需求，并让规划 agent 冷启动写 02 执行方案与 03 任务清单。',
+    '- 《collab_submit_for_review》：你按 03 清单执行完仓库改动后提交审核。',
+    '- 《collab_mark_blocked》：需求不清或方案不可行时判阻塞，不要自行猜测。',
+    '- 《collab_abort》：中止任务。',
+    '',
+    '工作纪律：',
+    '1. 遇到需要拆解、规划、执行、审核的复杂任务，优先用《collab_start》，而不是自己闷头做。',
+    '2. 你是执行者，只写仓库产物，不写六目录工作台文件（02/03/04/05/06 由规划与审核 agent 写）。',
+    '3. 审核 agent 只读 03 需求与仓库客观产物判定；被打回时 Host 走返工回路，规划 agent 出修改方案后你再改。',
+    '4. 一次只跑一个任务；关掉协作开关后不再开新任务，在跑的走到终态。',
+  ].join('\n');
+}
+
+/**
+ * v2 会话要不要注入协作提示词。判据与 v1 同源（子代理 / actor 白名单 / 会话开关），
+ * 只是文本换成 v2 三角色流程；由 registerPromptSection 在 v2 分支调用。
+ */
+export function shouldInjectV2CollabPrompt(context, deps = {}) {
+  const actorCheck = deps.actorCheck ?? isActorSession;
+  const enabledCheck = deps.enabledCheck ?? isCollabEnabled;
+  const origin = context?.agent?.session?.header?.origin;
+  if (origin === 'subagent') return false;
+  const sid = sessionIdOfContext(context);
+  if (actorCheck(sid)) return false;
+  if (!enabledCheck(sid)) return false;
+  return true;
+}
+
+/**
  * 该会话要不要注入协作提示词（规格 §6.9 的判据集中在这里，便于离线测试）。
  *
  * 四条排除理由：
@@ -411,12 +448,24 @@ export function shouldInjectCollabPrompt(context, deps = {}) {
   return true;
 }
 
+/**
+ * 按当前模式与会话开关算出该注入哪段协作提示词；registerPromptSection 的 text() 调它。
+ * 抽出来是为了离线测「v2 关着返空、开着返 v2 文本、v1 回退返三铁律」三条路径。
+ */
+export function collabPromptForContext(context, deps = {}) {
+  const env = deps.env ?? process.env;
+  if (isV2Enabled(env)) {
+    return shouldInjectV2CollabPrompt(context, deps) ? buildV2CollabPrompt() : '';
+  }
+  return shouldInjectCollabPrompt(context, deps) ? buildCollabPrompt() : '';
+}
+
 function registerPromptSection(ctx) {
   const sectionSpec = {
     name: PROMPT_SECTION_NAME,
     order: 5200,
     interpolate: false,
-    text: (context) => (shouldInjectCollabPrompt(context) ? buildCollabPrompt() : ''),
+    text: (context) => collabPromptForContext(context),
   };
 
   const hosts = [];
@@ -508,6 +557,14 @@ function installWebRoutes(ctx) {
                 const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
                 const sid = typeof body.sessionId === 'string' ? body.sessionId.trim() : sessionId;
                 const nextEnabled = setCollabEnabled(sid, typeof body.enabled === 'boolean' ? body.enabled : undefined);
+                // 看板开关（POST /state）翻转后回灌 v2 内存配置：否则编排器的 gate 仍读
+                // 挂载时的旧快照，运行中「后开开关」下一轮 collab_start 会被旧值拦住。
+                // 设置页的 POST /config 已回灌，这里补齐另一条开关路径。
+                try {
+                  v2ReplaceConfig?.(readConfigFile(resolveDataDir()));
+                } catch {
+                  // ignore
+                }
                 const runtime = await ensureBrokerProcess();
                 const brokerRes = isBrokerOnline()
                   ? await callBroker('POST', '/state', { sessionId: sid, enabled: nextEnabled }, 1500)

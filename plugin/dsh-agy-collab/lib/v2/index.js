@@ -112,7 +112,7 @@ async function loadDefineTool() {
 const START_TOOL_SPEC = Object.freeze({
   name: START_TOOL_NAME,
   description:
-    '开一个新的三角色协作任务（规划者 → 执行者 → 审核者）。调用后 Host 会建临时工作台、写 01 原始需求，并把 Planner 冷启动去写 02 执行方案与 03 任务清单。',
+    '开一个新的三角色协作任务（规划者 → 执行者 → 审核者）。仅在用户已打开 A↔D 协作开关、且任务需要拆解/执行/审核时调用；开关关闭时会明确拒绝。调用后 Host 会建临时工作台、写 01 原始需求，并把 Planner 冷启动去写 02 执行方案与 03 任务清单。',
   parameters: {
     type: 'object',
     properties: {

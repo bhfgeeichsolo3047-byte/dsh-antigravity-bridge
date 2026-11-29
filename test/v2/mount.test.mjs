@@ -235,3 +235,39 @@ test('配置没写 workspaceRoot 时，工作台落在 dataDir/workspace，不�
   assert.equal(resolveWorkspaceRoot({ workspaceRoot: explicit }, { dataDir }), explicit);
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
+
+
+test('运行中后开协作开关：回灌配置后 collab_start 通过 gate（不再读旧快照）', async () => {
+  const dataDir = tmpDir();
+  const { ctx, record } = makeCtx();
+  const { defaultConfig, setGlobalEnabled, setCollabEnabled, writeConfigFile, readConfigFile } = await import(
+    '../../plugin/dsh-agy-collab/lib/v2/config.js'
+  );
+  // 初始：开关关着
+  let config = defaultConfig(Date.now());
+  config = setGlobalEnabled(config, false);
+  writeConfigFile(dataDir, config);
+
+  const dispose = await mountV2(ctx, { env: { DSH_AGY_COLLAB_V2: '1' }, dataDir, log: () => {} });
+  const startTool = record.registered.find((d) => d.name === START_TOOL_NAME);
+
+  // 关着时被 gate 拦住
+  const before = await startTool.execute({ request: '先关着' });
+  assert.equal(before.ok, false);
+  assert.match(before.message, /协作开关是关的/);
+
+  // 模拟看板 toggleCollab：写盘开开关 + replaceConfig 回灌内存
+  config = setGlobalEnabled(readConfigFile(dataDir), true);
+  config = setCollabEnabled(config, 'sess-mount', true);
+  writeConfigFile(dataDir, config);
+  dispose.replaceConfig(readConfigFile(dataDir));
+
+  // 再调：应越过 gate，因 Planner 没写产物而失败（而不是被开关拦住）
+  const after = await startTool.execute({ request: '后开开关' });
+  assert.equal(after.ok, false);
+  assert.match(after.message, /规划未通过/, '开关回灌后应通过 gate，走到 Planner 产物校验');
+  assert.doesNotMatch(after.message, /协作开关是关的/);
+
+  dispose();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
