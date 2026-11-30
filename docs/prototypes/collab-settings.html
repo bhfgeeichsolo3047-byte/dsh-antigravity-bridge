@@ -13,6 +13,8 @@
   主张：承载位置 = 右侧看板里的「设置」分页（与「任务看板」并列同一抽屉）。
   状态：v1 —— 已按 #5《六目录读写契约与状态机》填实 5 处占位、修正 6 处假文件名、
   补置顶常驻状态条、角色行改折叠（460px 装不下三行完整绑定）。
+  同步 dab8812（方案一+二）：协作开关改为随会话热生效——v2 动态提示词段 + POST /state 回灌；
+  开关说明与运行台「协作运行时」按实现刷新（关=空串+gate 拒绝，开=注入+放行）。
 -->
 <style>
   :root{
@@ -205,6 +207,12 @@
     flex:none; width:6px; height:6px; border-radius:50%;
     background:var(--amber); box-shadow:0 0 6px var(--amber);
   }
+  .pinbar .pcollab{
+    flex:none; font-size:10px; font-weight:700; color:var(--brand);
+    padding:1px 6px; border-radius:999px; border:1px solid color-mix(in srgb,var(--brand) 45%,transparent);
+    background:color-mix(in srgb,var(--brand) 12%,var(--bg2));
+  }
+  .pinbar .pcollab.is-off{color:var(--lbl3); border-color:var(--bd); background:var(--fill)}
   .pinbar .ptask{font-family:var(--mono); font-size:10px; color:var(--lbl2); flex:none}
   body:not(.wide) .pinbar .ptask{display:none}
   .pinbar .pstate{font-family:var(--mono); font-size:10px; font-weight:700; color:var(--amber); flex:none}
@@ -494,6 +502,7 @@
     <!-- 置顶常驻状态条：滚动时不消失，任何分页都看得见当前任务卡在哪 -->
     <div class="pinbar" role="status">
       <span class="pdot"></span>
+      <span class="pcollab" id="pin-collab">协作 ON</span>
       <span class="ptask">t-2026-1125-01</span>
       <span class="pstate">revising</span>
       <span class="pcount">驳回 1 / 2</span>
@@ -664,10 +673,10 @@
 
         <div class="row">
           <div class="row-txt">
-            <span class="row-name">协作总开关</span>
-            <span class="row-sub">按会话粒度，沿用 isCollabEnabled(sid)；关时状态机不启动</span>
+            <span class="row-name">协作总开关 <span class="badgeS">热生效 · dab8812</span></span>
+            <span class="row-sub">按会话粒度 isCollabEnabled(sid)：<b>开 → 下一轮即注入 v2 三角色提示词（xsdshpg-agy-collab）且 collab_start 等四工具放行</b>；关 → 提示词空串、collab_start 明确拒绝。看板切换走 POST /state，已补回灌 v2 内存配置，<b>随开随生效，无需重启客户端</b>。</span>
           </div>
-          <button class="sw" type="button" role="switch" aria-checked="true" aria-label="协作总开关"></button>
+          <button class="sw" id="sw-collab" type="button" role="switch" aria-checked="true" aria-label="协作总开关"></button>
         </div>
 
         <div class="row">
@@ -834,6 +843,14 @@
               面向用户的 5 阶段只是展示层归并：准备（drafting/ready）· 执行（running）· 审核（reviewing/final-review）· 返工（revising）· 收尾（done/blocked/escalated/aborted）。
             </div>
           </div>
+          <div class="settled" id="rt-collab">
+            <div class="sh-line">
+              <span class="sh-label">协作运行时</span>
+              <span class="badgeS">方案一+二 · dab8812</span>
+            </div>
+            <div class="sh-value" id="rt-collab-val">会话开关 ON ｜ v2 提示词段 已注入（xsdshpg-agy-collab）｜ collab_start gate 放行 ｜ POST /state → v2ReplaceConfig 回灌 ✓</div>
+            <div class="hint" style="font-size:10px;margin:0" id="rt-collab-hint">关开关时此行变为：会话开关 OFF ｜ v2 提示词段 空串 ｜ collab_start gate 明确拒绝（无需重启，下一轮随开关变化）。</div>
+          </div>
         </section>
 
         <section class="card" aria-labelledby="sec-actors">
@@ -942,14 +959,37 @@
     this.textContent = wide ? '宽 460px' : '宽 760px';
     this.classList.toggle('on', wide);
   });
+  // 协作开关 → 运行台「协作运行时」联动（方案一+二 dab8812 的视觉效果）
+  function syncCollabRuntime() {
+    var sw = document.getElementById('sw-collab');
+    var on = sw && sw.getAttribute('aria-checked') === 'true';
+    var pin = document.getElementById('pin-collab');
+    if (pin) { pin.textContent = on ? '协作 ON' : '协作 OFF'; pin.classList.toggle('is-off', !on); }
+    var val = document.getElementById('rt-collab-val');
+    if (val) {
+      val.textContent = on
+        ? '会话开关 ON ｜ v2 提示词段 已注入（xsdshpg-agy-collab）｜ collab_start gate 放行 ｜ POST /state → v2ReplaceConfig 回灌 ✓'
+        : '会话开关 OFF ｜ v2 提示词段 空串 ｜ collab_start gate 明确拒绝 ｜ 下一轮随开关生效';
+    }
+    var hint = document.getElementById('rt-collab-hint');
+    if (hint) {
+      hint.textContent = on
+        ? '关开关时此行变为：会话开关 OFF ｜ v2 提示词段 空串 ｜ collab_start gate 明确拒绝（无需重启）。'
+        : '当前为关闭态：普通问题不注入三角色提示词、collab_start 被拦；打开开关下一轮即恢复。';
+    }
+  }
+  syncCollabRuntime();
+
   document.getElementById('btn-toggle-sw').addEventListener('click', function () {
     document.querySelectorAll('.sw').forEach(function (s) {
       s.setAttribute('aria-checked', s.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
     });
+    syncCollabRuntime();
   });
   document.querySelectorAll('.sw').forEach(function (s) {
     s.addEventListener('click', function () {
       s.setAttribute('aria-checked', s.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
+      syncCollabRuntime();
     });
   });
   document.querySelectorAll('.seg').forEach(function (g) {
